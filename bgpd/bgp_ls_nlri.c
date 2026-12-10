@@ -317,6 +317,21 @@ int bgp_ls_nlri_cmp(const struct bgp_ls_nlri *nlri1, const struct bgp_ls_nlri *n
 }
 
 /*
+ * Compare two bandwidths (IEEE-754 single precision, RFC 3630 / RFC 8571) by
+ * their bit patterns, as bgp_ls_attr_hash_key() hashes them. Comparing them as
+ * floats would make a NaN from the wire equal to every value, and -0.0 equal
+ * to 0.0 with a different hash. The order is only used for interning.
+ */
+static int bgp_ls_bw_cmp(float bw1, float bw2)
+{
+	uint32_t u1, u2;
+
+	memcpy(&u1, &bw1, sizeof(u1));
+	memcpy(&u2, &bw2, sizeof(u2));
+	return numcmp(u1, u2);
+}
+
+/*
  * Compare two BGP-LS attributes for equality
  * Returns 0 if equal, non-zero otherwise
  */
@@ -390,25 +405,22 @@ int bgp_ls_attr_cmp(const struct bgp_ls_attr *attr1, const struct bgp_ls_attr *a
 	}
 
 	if (CHECK_FLAG(attr1->present_tlvs, BGP_LS_ATTR_MAX_LINK_BW_BIT)) {
-		if (attr1->max_link_bw < attr2->max_link_bw)
-			return -1;
-		if (attr1->max_link_bw > attr2->max_link_bw)
-			return 1;
+		ret = bgp_ls_bw_cmp(attr1->max_link_bw, attr2->max_link_bw);
+		if (ret != 0)
+			return ret;
 	}
 
 	if (CHECK_FLAG(attr1->present_tlvs, BGP_LS_ATTR_MAX_RESV_BW_BIT)) {
-		if (attr1->max_resv_bw < attr2->max_resv_bw)
-			return -1;
-		if (attr1->max_resv_bw > attr2->max_resv_bw)
-			return 1;
+		ret = bgp_ls_bw_cmp(attr1->max_resv_bw, attr2->max_resv_bw);
+		if (ret != 0)
+			return ret;
 	}
 
 	if (CHECK_FLAG(attr1->present_tlvs, BGP_LS_ATTR_UNRESV_BW_BIT)) {
 		for (int i = 0; i < BGP_LS_MAX_UNRESV_BW; i++) {
-			if (attr1->unreserved_bw[i] < attr2->unreserved_bw[i])
-				return -1;
-			if (attr1->unreserved_bw[i] > attr2->unreserved_bw[i])
-				return 1;
+			ret = bgp_ls_bw_cmp(attr1->unreserved_bw[i], attr2->unreserved_bw[i]);
+			if (ret != 0)
+				return ret;
 		}
 	}
 
@@ -463,24 +475,21 @@ int bgp_ls_attr_cmp(const struct bgp_ls_attr *attr1, const struct bgp_ls_attr *a
 		return numcmp(attr1->pkt_loss, attr2->pkt_loss);
 
 	if (CHECK_FLAG(attr1->present_tlvs, BGP_LS_ATTR_RESIDUAL_BW_BIT)) {
-		if (attr1->residual_bw < attr2->residual_bw)
-			return -1;
-		if (attr1->residual_bw > attr2->residual_bw)
-			return 1;
+		ret = bgp_ls_bw_cmp(attr1->residual_bw, attr2->residual_bw);
+		if (ret != 0)
+			return ret;
 	}
 
 	if (CHECK_FLAG(attr1->present_tlvs, BGP_LS_ATTR_AVAILABLE_BW_BIT)) {
-		if (attr1->available_bw < attr2->available_bw)
-			return -1;
-		if (attr1->available_bw > attr2->available_bw)
-			return 1;
+		ret = bgp_ls_bw_cmp(attr1->available_bw, attr2->available_bw);
+		if (ret != 0)
+			return ret;
 	}
 
 	if (CHECK_FLAG(attr1->present_tlvs, BGP_LS_ATTR_UTILIZED_BW_BIT)) {
-		if (attr1->utilized_bw < attr2->utilized_bw)
-			return -1;
-		if (attr1->utilized_bw > attr2->utilized_bw)
-			return 1;
+		ret = bgp_ls_bw_cmp(attr1->utilized_bw, attr2->utilized_bw);
+		if (ret != 0)
+			return ret;
 	}
 
 	if (CHECK_FLAG(attr1->present_tlvs, BGP_LS_ATTR_IGP_METRIC_BIT)) {

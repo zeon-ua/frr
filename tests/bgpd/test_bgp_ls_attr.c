@@ -6,6 +6,9 @@
  * Checks that a Link State edge from the TED is encoded with the IGP Metric
  * TLV (1095) length of its IGP (RFC 9552 section 5.3.2.4), whatever the
  * metric value.
+ *
+ * Also checks that two link attributes compare equal, and so share one
+ * interned attribute, only when they are the same, and then hash the same.
  */
 
 #include <zebra.h>
@@ -131,10 +134,105 @@ static void run_test(const struct test_case *t)
 	bgp_ls_attr_free(attr);
 }
 
+static float float_bits(uint32_t bits)
+{
+	float f;
+
+	memcpy(&f, &bits, sizeof(f));
+	return f;
+}
+
+#define BW_NEG_ZERO 0x80000000U
+#define BW_NAN	    0x7fc00000U
+
+enum cmp_field {
+	CMP_DELAY,
+	CMP_MAX_LINK_BW,
+	CMP_UNRESV_BW,
+	CMP_RESIDUAL_BW,
+};
+
+struct cmp_case {
+	const char *name;
+	const char *desc;
+	enum cmp_field field;
+	uint32_t val1, val2; /* delay, or a bandwidth's IEEE-754 bits */
+	bool equal;
+};
+
+static const struct cmp_case cmp_tests[] = {
+	{ "CMP-DELAY", "links that differ only in delay differ", CMP_DELAY, 1000, 5000, false },
+	{ "CMP-DELAY-SAME", "links with the same delay are equal", CMP_DELAY, 1000, 1000, true },
+	{ "CMP-MAX-BW-ZERO", "max link bandwidth -0.0 differs from 0.0", CMP_MAX_LINK_BW,
+	  BW_NEG_ZERO, 0, false },
+	{ "CMP-UNRESV-BW-ZERO", "unreserved bandwidth -0.0 differs from 0.0", CMP_UNRESV_BW,
+	  BW_NEG_ZERO, 0, false },
+	{ "CMP-RESIDUAL-BW-NAN", "residual bandwidth NaN differs from 1.0", CMP_RESIDUAL_BW,
+	  BW_NAN, 0x3f800000U, false },
+	{ "CMP-RESIDUAL-BW-NAN-SAME", "residual bandwidth NaN equals the same NaN",
+	  CMP_RESIDUAL_BW, BW_NAN, BW_NAN, true },
+};
+
+static void cmp_set(struct bgp_ls_attr *attr, enum cmp_field field, uint32_t val)
+{
+	switch (field) {
+	case CMP_DELAY:
+		SET_FLAG(attr->present_tlvs, BGP_LS_ATTR_DELAY_BIT);
+		attr->delay = val;
+		break;
+	case CMP_MAX_LINK_BW:
+		SET_FLAG(attr->present_tlvs, BGP_LS_ATTR_MAX_LINK_BW_BIT);
+		attr->max_link_bw = float_bits(val);
+		break;
+	case CMP_UNRESV_BW:
+		SET_FLAG(attr->present_tlvs, BGP_LS_ATTR_UNRESV_BW_BIT);
+		attr->unreserved_bw[BGP_LS_MAX_UNRESV_BW - 1] = float_bits(val);
+		break;
+	case CMP_RESIDUAL_BW:
+		SET_FLAG(attr->present_tlvs, BGP_LS_ATTR_RESIDUAL_BW_BIT);
+		attr->residual_bw = float_bits(val);
+		break;
+	}
+}
+
+static void run_cmp_test(const struct cmp_case *t)
+{
+	struct bgp_ls_attr *attr1 = bgp_ls_attr_alloc();
+	struct bgp_ls_attr *attr2 = bgp_ls_attr_alloc();
+	bool equal, same_hash, ok;
+
+	printf("%s: %s\n", t->name, t->desc);
+
+	/* Same IGP metric on both, as for the links in GitHub issue #24522 */
+	SET_FLAG(attr1->present_tlvs, BGP_LS_ATTR_IGP_METRIC_BIT);
+	SET_FLAG(attr2->present_tlvs, BGP_LS_ATTR_IGP_METRIC_BIT);
+	attr1->igp_metric = attr2->igp_metric = 10;
+	attr1->igp_metric_len = attr2->igp_metric_len = 3;
+	cmp_set(attr1, t->field, t->val1);
+	cmp_set(attr2, t->field, t->val2);
+
+	equal = bgp_ls_attr_cmp(attr1, attr2) == 0 && bgp_ls_attr_cmp(attr2, attr1) == 0;
+	same_hash = bgp_ls_attr_hash_key(attr1) == bgp_ls_attr_hash_key(attr2);
+	/* Equal attributes must hash the same, or interning breaks */
+	ok = equal == t->equal && (!equal || same_hash);
+
+	if (!ok) {
+		printf("  compare %s, want %s; hash %s\n", equal ? "equal" : "different",
+		       t->equal ? "equal" : "different", same_hash ? "same" : "different");
+		failed++;
+	}
+	printf("%s\n", ok ? "OK" : "failed");
+
+	bgp_ls_attr_free(attr1);
+	bgp_ls_attr_free(attr2);
+}
+
 int main(void)
 {
 	for (size_t i = 0; i < array_size(tests); i++)
 		run_test(&tests[i]);
+	for (size_t i = 0; i < array_size(cmp_tests); i++)
+		run_cmp_test(&cmp_tests[i]);
 
 	printf("failures: %d\n", failed);
 	return failed;
